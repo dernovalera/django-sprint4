@@ -1,4 +1,4 @@
-from django.urls import path, re_path
+from django.urls import path
 
 from . import views
 
@@ -23,8 +23,8 @@ urlpatterns = [
         'posts/<int:post_id>/delete_comment/<int:comment_id>/',
         views.delete_comment, name='delete_comment',
     ),
-    re_path(
-        r'^category/(?P<category_slug>[-a-zA-Z0-9_]*)/$',
+    path(
+        'category/<slug:category_slug>/',
         views.category_posts, name='category_posts',
     ),
 ]

@@ -1,47 +1,43 @@
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
-from django.db.models import Count, Q
+from django.http import Http404, HttpResponseNotAllowed
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
-from django.views.decorators.http import require_POST
 
 from .forms import CommentForm, PostForm, ProfileForm
 from .models import Category, Comment, Post, User
 
 
-def published_posts():
-    return Q(
+def published_posts(posts):
+    return posts.filter(
         pub_date__lte=timezone.now(),
         is_published=True,
         category__is_published=True,
     )
 
 
-def post_cards(posts):
-    return posts.select_related(
-        'author', 'category', 'location',
-    ).annotate(comment_count=Count('comments')).order_by('-pub_date', '-pk')
-
-
-def paginate(request, posts):
-    return Paginator(post_cards(posts), 10).get_page(request.GET.get('page'))
-
-
 def visible_post(request, post_id):
-    visibility = published_posts()
-    if request.user.is_authenticated:
-        visibility |= Q(author=request.user)
-    return get_object_or_404(
+    post = get_object_or_404(
         Post.objects.select_related('author', 'category', 'location'),
-        visibility, pk=post_id,
+        pk=post_id,
     )
+    if post.author != request.user and (
+        not post.is_published
+        or post.pub_date > timezone.now()
+        or not post.category
+        or not post.category.is_published
+    ):
+        raise Http404
+    return post
 
 
 def index(request):
-    posts = Post.objects.filter(published_posts())
-    return render(request, 'blog/index.html', {
-        'page_obj': paginate(request, posts),
-    })
+    posts = published_posts(Post.objects.all()).select_related(
+        'author', 'category', 'location',
+    ).prefetch_related('comments')
+    paginator = Paginator(posts, 10)
+    page_obj = paginator.get_page(request.GET.get('page'))
+    return render(request, 'blog/index.html', {'page_obj': page_obj})
 
 
 def post_detail(request, post_id):
@@ -60,10 +56,14 @@ def category_posts(request, category_slug):
     category = get_object_or_404(
         Category, slug=category_slug, is_published=True,
     )
-    posts = category.posts.filter(published_posts())
+    posts = published_posts(category.posts.all()).select_related(
+        'author', 'category', 'location',
+    ).prefetch_related('comments')
+    paginator = Paginator(posts, 10)
+    page_obj = paginator.get_page(request.GET.get('page'))
     return render(request, 'blog/category.html', {
         'category': category,
-        'page_obj': paginate(request, posts),
+        'page_obj': page_obj,
     })
 
 
@@ -71,10 +71,15 @@ def profile(request, username):
     user = get_object_or_404(User, username=username)
     posts = user.posts.all()
     if request.user != user:
-        posts = posts.filter(published_posts())
+        posts = published_posts(posts)
+    posts = posts.select_related(
+        'author', 'category', 'location',
+    ).prefetch_related('comments')
+    paginator = Paginator(posts, 10)
+    page_obj = paginator.get_page(request.GET.get('page'))
     return render(request, 'blog/profile.html', {
         'profile': user,
-        'page_obj': paginate(request, posts),
+        'page_obj': page_obj,
     })
 
 
@@ -126,17 +131,18 @@ def delete_post(request, post_id):
 
 
 @login_required
-@require_POST
 def add_comment(request, post_id):
-    post = visible_post(request, post_id)
-    form = CommentForm(request.POST)
-    if form.is_valid():
-        comment = form.save(commit=False)
-        comment.post = post
-        comment.author = request.user
-        comment.save()
-        return redirect('blog:post_detail', post_id=post_id)
-    return render_post(request, post, form)
+    if request.method == 'POST':
+        post = visible_post(request, post_id)
+        form = CommentForm(request.POST)
+        if form.is_valid():
+            comment = form.save(commit=False)
+            comment.post = post
+            comment.author = request.user
+            comment.save()
+            return redirect('blog:post_detail', post_id=post_id)
+        return render_post(request, post, form)
+    return HttpResponseNotAllowed(['POST'])
 
 
 @login_required
